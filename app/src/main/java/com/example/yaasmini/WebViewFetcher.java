@@ -34,12 +34,15 @@ final class WebViewFetcher {
         final boolean blocked;
         /** Short human-readable note (error text of the page, if any). */
         final String note;
+        /** Cloudflare Ray ID extracted from the block page, if present. */
+        final String cfRay;
 
-        Result(String body, String cookies, boolean blocked, String note) {
+        Result(String body, String cookies, boolean blocked, String note, String cfRay) {
             this.body = body;
             this.cookies = cookies;
             this.blocked = blocked;
             this.note = note;
+            this.cfRay = cfRay;
         }
     }
 
@@ -71,13 +74,24 @@ final class WebViewFetcher {
                     @Override
                     public void onPageFinished(WebView view, String finishedUrl) {
                         view.evaluateJavascript(
-                                "(function(){try{return document.body?document.body.innerText:'';}"
-                                        + "catch(e){return '';}})()",
+                                "(function(){\n"
+                                        + "  try {\n"
+                                        + "    var body = document.body;\n"
+                                        + "    var text = body ? body.innerText : '';\n"
+                                        + "    var html = document.documentElement.outerHTML;\n"
+                                        + "    return JSON.stringify({text: text, html: html});\n"
+                                        + "  } catch(e) { return '{}'; }\n"
+                                        + "})()",
                                 value -> {
                                     String text = "";
+                                    String html = "";
                                     try {
                                         Object parsed = new JSONTokener(value).nextValue();
-                                        text = parsed == null ? "" : String.valueOf(parsed);
+                                        if (parsed instanceof org.json.JSONObject) {
+                                            org.json.JSONObject obj = (org.json.JSONObject) parsed;
+                                            text = obj.optString("text", "");
+                                            html = obj.optString("html", "");
+                                        }
                                     } catch (Throwable ignored) {
                                         text = value == null ? "" : value;
                                     }
@@ -93,7 +107,8 @@ final class WebViewFetcher {
                                             || lower.contains("attention required")
                                             || lower.contains("checking your browser");
                                     String note = blocked ? summarize(text) : "";
-                                    result.set(new Result(text, cookies, blocked, note));
+                                    String cfRay = blocked ? extractCfRay(html) : null;
+                                    result.set(new Result(text, cookies, blocked, note, cfRay));
                                     latch.countDown();
                                 });
                     }
@@ -107,7 +122,7 @@ final class WebViewFetcher {
 
                 wv.loadUrl(url);
             } catch (Throwable t) {
-                result.set(new Result("", null, false, String.valueOf(t.getMessage())));
+                result.set(new Result("", null, false, String.valueOf(t.getMessage()), null));
                 latch.countDown();
             }
         });
@@ -141,5 +156,33 @@ final class WebViewFetcher {
         if (i >= 0) return t.substring(i, Math.min(t.length(), i + 200));
         if (t.length() > 200) return t.substring(0, 200);
         return t;
+    }
+
+    /** Extracts the Cloudflare Ray ID from a block page HTML. */
+    private static String extractCfRay(String html) {
+        // Pattern 1: meta tag <meta name="cf-ray" content="a6b0...-DUS">
+        try {
+            String[] parts = html.split("cf-ray");
+            if (parts.length > 1) {
+                String after = parts[1];
+                int start = after.indexOf("content=");
+                if (start >= 0) {
+                    String val = after.substring(start + 8);
+                    int end = val.indexOf("\"");
+                    if (end > 0) return val.substring(0, end).trim();
+                }
+            }
+        } catch (Exception ignored) {}
+        // Pattern 2: "Cloudflare Ray ID: a6b0...-DUS"
+        try {
+            int i = html.indexOf("Cloudflare Ray ID:");
+            if (i >= 0) {
+                String tail = html.substring(i + 18).trim();
+                int end = tail.indexOf("<");
+                if (end < 0) end = tail.indexOf(" ");
+                if (end > 0) return tail.substring(0, end).trim();
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 }

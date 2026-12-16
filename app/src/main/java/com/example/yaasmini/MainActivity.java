@@ -103,7 +103,8 @@ public class MainActivity extends Activity {
                 ui("Retrying through the on-device WebView (real Chrome engine)...");
                 WebViewFetcher.Result web = WebViewFetcher.fetch(this, configUrlStr, 45_000);
                 if (web.blocked) {
-                    throw new Exception("Blocked even with a real browser engine: " + web.note
+                    String ray = web.cfRay != null ? " · CF-Ray " + web.cfRay : "";
+                    throw new Exception("Blocked even with a real browser engine: " + web.note + ray
                             + "\nThis is a Cloudflare zone/IP rule, not an app bug. "
                             + "Look up the CF-Ray ID in Cloudflare -> Security Events and "
                             + "allow the API paths (/config, /list, /manifest/*, /blob/*), "
