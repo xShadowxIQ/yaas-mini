@@ -69,8 +69,19 @@ public final class YaaSClient {
         int status = conn.getResponseCode();
         if (status >= 400) {
             conn.disconnect();
-            throw new IOException("Failed to download downloader config from " + configUrl
-                    + " (HTTP " + status + ")");
+            StringBuilder sb = new StringBuilder();
+            sb.append("Failed to download downloader config from ").append(configUrl)
+                    .append(" (HTTP ").append(status).append(")");
+            String diag = blockDiagnostics();
+            if (!diag.isEmpty()) {
+                sb.append("\nBlocked by bot protection: ").append(diag);
+                sb.append("\nThe origin is behind Cloudflare and rejected the request");
+                sb.append(" (retried once with browser headers).");
+                sb.append("\nIf you control the zone: allow this path in Cloudflare");
+                sb.append(" (skip WAF / Bot Fight Mode for /config), or point the app");
+                sb.append(" at a mirror URL below.");
+            }
+            throw new IOException(sb.toString());
         }
         String body = new String(readAll(conn.getInputStream()), StandardCharsets.UTF_8);
         conn.disconnect();
@@ -314,19 +325,58 @@ public final class YaaSClient {
 
     // ------------------------------------------------------------------ http
 
-    private HttpURLConnection open(String url, String method) throws IOException {
-        return openFollowRedirects(url, method, 0);
+    /**
+     * Cloudflare and other bot-protection layers frequently block plain HTTP
+     * clients even when the origin is healthy. When a request comes back 403 we
+     * retry it once with browser-shaped headers, and we keep the Cloudflare
+     * Ray ID / block-page snippet so the UI can explain what happened.
+     */
+    private static final String BROWSER_UA =
+            "Mozilla/5.0 (Linux; Android 15; POCO X8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    + "Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private volatile String lastBlockRay;
+    private volatile int lastBlockStatus;
+    private volatile String lastBlockSnippet;
+
+    /** Human-readable diagnostics of the most recent 403 (for the UI). */
+    public String blockDiagnostics() {
+        if (lastBlockStatus == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP ").append(lastBlockStatus);
+        if (lastBlockRay != null) sb.append(" · CF-Ray ").append(lastBlockRay);
+        if (lastBlockSnippet != null && !lastBlockSnippet.isEmpty()) {
+            sb.append(" · ").append(lastBlockSnippet);
+        }
+        return sb.toString();
     }
 
-    private HttpURLConnection openFollowRedirects(String url, String method, int redirects)
-            throws IOException {
+    private HttpURLConnection open(String url, String method) throws IOException {
+        return openFollowRedirects(url, method, 0, false);
+    }
+
+    private HttpURLConnection openFollowRedirects(String url, String method, int redirects,
+                                                   boolean browserMode) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setRequestMethod(method);
-        conn.setRequestProperty("User-Agent", USER_AGENT);
+        if (browserMode) {
+            applyBrowserHeaders(conn);
+        } else {
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+        }
         conn.setInstanceFollowRedirects(false);
         int status = conn.getResponseCode();
+        if (status == 403 && !browserMode) {
+            // Blocked by a bot-protection layer: remember why, then retry once
+            // with browser-shaped headers (the origin itself may be fine).
+            lastBlockStatus = status;
+            lastBlockRay = conn.getHeaderField("cf-ray");
+            lastBlockSnippet = readBlockSnippet(conn);
+            conn.disconnect();
+            return openFollowRedirects(url, method, redirects, true);
+        }
         if (status >= 300 && status < 400 && redirects < MAX_REDIRECTS) {
             String location = conn.getHeaderField("Location");
             conn.disconnect();
@@ -334,9 +384,47 @@ public final class YaaSClient {
                 throw new IOException("redirect without Location header");
             }
             String next = new URL(new URL(url), location).toString();
-            return openFollowRedirects(next, method, redirects + 1);
+            return openFollowRedirects(next, method, redirects + 1, browserMode);
         }
         return conn;
+    }
+
+    private static void applyBrowserHeaders(HttpURLConnection conn) {
+        conn.setRequestProperty("User-Agent", BROWSER_UA);
+        conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+        conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+        conn.setRequestProperty("Sec-Ch-Ua", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"");
+        conn.setRequestProperty("Sec-Ch-Ua-Mobile", "?1");
+        conn.setRequestProperty("Sec-Ch-Ua-Platform", "\"Android\"");
+        conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+        conn.setRequestProperty("Sec-Fetch-Mode", "cors");
+        conn.setRequestProperty("Sec-Fetch-Site", "none");
+        conn.setRequestProperty("Upgrade-Insecure-Requests", "1");
+    }
+
+    /** Pulls a short, human-readable hint out of a Cloudflare/anti-bot block page. */
+    private static String readBlockSnippet(HttpURLConnection conn) {
+        try {
+            InputStream err = conn.getErrorStream();
+            if (err == null) return "";
+            byte[] raw = readAll(err);
+            String html = new String(raw, StandardCharsets.UTF_8);
+            String text = html.replaceAll("(?s)<script.*?</script>", " ")
+                    .replaceAll("(?s)<style.*?</style>", " ")
+                    .replaceAll("<[^>]+>", " ")
+                    .replaceAll("\\s+", " ").trim();
+            String lower = text.toLowerCase();
+            if (lower.contains("you have been blocked")) {
+                int i = lower.indexOf("you are unable to access");
+                return i >= 0 ? text.substring(i, Math.min(text.length(), i + 160))
+                        : "blocked by Cloudflare WAF";
+            }
+            if (lower.contains("just a moment")) return "Cloudflare JS challenge (managed challenge)";
+            if (text.length() > 200) text = text.substring(0, 200);
+            return text;
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     // ------------------------------------------------------------------ io

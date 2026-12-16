@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.os.Environment;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -40,8 +41,9 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
 
-    private static final String CONFIG_URL = "https://start.741988.xyz/config";
+    private static final String DEFAULT_CONFIG_URL = "https://start.741988.xyz/config";
 
+    private EditText configUrl;
     private TextView status;
     private ScrollView scroller;
     private Button go;
@@ -52,10 +54,14 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        configUrl = findViewById(R.id.config_url);
         status = findViewById(R.id.status);
         scroller = findViewById(R.id.scroller);
         go = findViewById(R.id.go);
         executor = Executors.newSingleThreadExecutor();
+
+        // Pre-fill the default; user can override with a mirror/proxy URL
+        configUrl.setText(DEFAULT_CONFIG_URL);
 
         go.setOnClickListener(v -> {
             go.setEnabled(false);
@@ -84,10 +90,11 @@ public class MainActivity extends Activity {
             File cacheDir = new File(getCacheDir(), "yaas-cache");
             YaaSClient client = new YaaSClient(cacheDir);
 
-            ui("Fetching config: " + CONFIG_URL);
-            String configText = client.fetchConfigText(CONFIG_URL);
+            String configUrlStr = configUrl.getText().toString().trim();
+            ui("Fetching config: " + configUrlStr);
+            String configText = client.fetchConfigText(configUrlStr);
             YaaSModels.DownloaderConfig config =
-                    YaaSModels.parseConfig(configText, CONFIG_URL);
+                    YaaSModels.parseConfig(configText, configUrlStr);
             ui("Config OK: id=" + config.id
                     + " name=" + config.effectiveDisplayName()
                     + " layout=" + config.layout);

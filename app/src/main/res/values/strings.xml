@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">YAAS Mini</string>
     <string name="fetch_button">Fetch config &amp; download first release</string>
+    <string name="config_url_hint">Config URL (default: start.741988.xyz/config)</string>
 </resources>
