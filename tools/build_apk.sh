@@ -18,10 +18,13 @@ echo "[2/6] aapt2 link"
 # gradle-8 style manifest has no package attr (namespace lives in build.gradle);
 # aapt2 needs it -> inject into a temp copy
 mkdir -p "$WORK"
-sed 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android"|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.yaasmini" android:minSdkVersion="24" android:targetSdkVersion="34"|' \
+sed 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android"|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.yaasmini"|' \
     "$MAIN/AndroidManifest.xml" > "$WORK/AndroidManifest.xml"
 "$BT/aapt2" link -I "$ANDROID_JAR" \
     --manifest "$WORK/AndroidManifest.xml" \
+    --min-sdk-version 24 --target-sdk-version 34 \
+    --version-code "$(grep -oP 'android:versionCode="\K[0-9]+' "$MAIN/AndroidManifest.xml")" \
+    --version-name "$(grep -oP 'android:versionName="\K[^"]+' "$MAIN/AndroidManifest.xml")" \
     --java "$WORK/gen" \
     -o "$WORK/base.apk" \
     "$WORK/res-flat"/*.flat
