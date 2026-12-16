@@ -1,0 +1,30 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.example.yaasmini'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.example.yaasmini"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+// No third-party dependencies: HttpURLConnection + org.json + java.util.zip-free
+// custom Zstd/XChaCha20-Poly1305/YARC/TAR implementations in com.example.yaasmini.yaas.
+dependencies {
+}

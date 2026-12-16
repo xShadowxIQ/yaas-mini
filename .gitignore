@@ -1,0 +1,11 @@
+# build artifacts
+app/build/
+.gradle/
+build/
+*.idsig
+
+# signing material — NEVER commit
+release-keystore/
+
+# local scratch
+dist/*.idsig

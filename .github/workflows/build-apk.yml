@@ -1,0 +1,52 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Fetch Android platform + build tools
+        run: |
+          set -e
+          mkdir -p .sdk && cd .sdk
+          curl -sSLo platform.zip https://dl.google.com/android/repository/platform-34-ext7_r03.zip
+          curl -sSLo buildtools.zip https://dl.google.com/android/repository/build-tools_r34-linux.zip
+          unzip -q platform.zip && unzip -q buildtools.zip
+
+      - name: Build APK (ephemeral CI signing key)
+        run: |
+          set -e
+          PW="$(openssl rand -hex 16)"
+          mkdir -p release-keystore
+          echo "$PW" > release-keystore/pass.txt
+          keytool -genkeypair -keystore release-keystore/yaas-mini.keystore \
+            -alias yaasmini -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PW" -keypass "$PW" \
+            -dname "CN=YAAS Mini CI, OU=ci, O=shadow, C=US"
+          ./tools/build_apk.sh "$PWD/.sdk/android-34/android.jar" "$PWD/.sdk/android-14" \
+            "$PWD/dist/yaas-mini-ci.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaas-mini-apk
+          path: dist/*.apk
+
+      - name: Attach APK to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
