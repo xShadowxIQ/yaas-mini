@@ -1,9 +1,12 @@
 package com.example.yaasmini;
 
 import android.app.Activity;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -12,6 +15,7 @@ import org.json.JSONTokener;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -22,6 +26,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * helper loads the URL in a headless WebView, extracts the rendered body and
  * hands back the cookies the browser obtained (e.g. {@code cf_clearance}) so
  * that subsequent API calls can reuse them.
+ *
+ * Key fix vs v1.2.x: use {@code textContent} (works on detached elements) and
+ * attach the WebView 1x1 so the page is laid out; poll for non-empty body.
  */
 final class WebViewFetcher {
 
@@ -36,13 +43,17 @@ final class WebViewFetcher {
         final String note;
         /** Cloudflare Ray ID extracted from the block page, if present. */
         final String cfRay;
+        /** WebView error description (net::ERR_*, http error code, etc.) if any. */
+        final String webViewError;
 
-        Result(String body, String cookies, boolean blocked, String note, String cfRay) {
+        Result(String body, String cookies, boolean blocked, String note,
+                String cfRay, String webViewError) {
             this.body = body;
             this.cookies = cookies;
             this.blocked = blocked;
             this.note = note;
             this.cfRay = cfRay;
+            this.webViewError = webViewError;
         }
     }
 
@@ -53,11 +64,22 @@ final class WebViewFetcher {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<Result> result = new AtomicReference<>();
         final AtomicReference<WebView> holder = new AtomicReference<>();
+        final AtomicReference<ViewGroup> parent = new AtomicReference<>();
+        final AtomicInteger pollCount = new AtomicInteger();
+        final Handler main = new Handler(Looper.getMainLooper());
+        final AtomicReference<String> errorRef = new AtomicReference<>();
 
         activity.runOnUiThread(() -> {
             try {
                 WebView wv = new WebView(activity);
                 holder.set(wv);
+
+                // Attach 1x1 so the page is laid out; innerText/textContent need a renderer.
+                ViewGroup root = (ViewGroup) activity.findViewById(android.R.id.content);
+                ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(1, 1);
+                root.addView(wv, lp);
+                parent.set(root);
+
                 WebSettings s = wv.getSettings();
                 s.setJavaScriptEnabled(true);
                 s.setDomStorageEnabled(true);
@@ -67,17 +89,28 @@ final class WebViewFetcher {
                     CookieManager.getInstance().setAcceptCookie(true);
                     CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
                 } catch (Throwable ignored) {
-                    // cookie manager unavailable - continue without cookies
                 }
 
                 wv.setWebViewClient(new WebViewClient() {
                     @Override
+                    public void onReceivedError(WebView view, WebResourceRequest request,
+                            WebResourceError error) {
+                        errorRef.set("WebView error " + error.getErrorCode()
+                                + ": " + error.getDescription());
+                    }
+
+                    @Override
                     public void onPageFinished(WebView view, String finishedUrl) {
+                        poll(view);
+                    }
+
+                    private void poll(WebView view) {
+                        int n = pollCount.incrementAndGet();
                         view.evaluateJavascript(
                                 "(function(){\n"
                                         + "  try {\n"
                                         + "    var body = document.body;\n"
-                                        + "    var text = body ? body.innerText : '';\n"
+                                        + "    var text = body ? body.textContent : '';\n"
                                         + "    var html = document.documentElement.outerHTML;\n"
                                         + "    return JSON.stringify({text: text, html: html});\n"
                                         + "  } catch(e) { return '{}'; }\n"
@@ -95,11 +128,16 @@ final class WebViewFetcher {
                                     } catch (Throwable ignored) {
                                         text = value == null ? "" : value;
                                     }
+
+                                    if (text.trim().isEmpty() && n < 15) {
+                                        main.postDelayed(() -> poll(view), 300);
+                                        return;
+                                    }
+
                                     String cookies = null;
                                     try {
                                         cookies = CookieManager.getInstance().getCookie(url);
                                     } catch (Throwable ignored) {
-                                        // no cookies
                                     }
                                     String lower = text.toLowerCase();
                                     boolean blocked = lower.contains("you have been blocked")
@@ -108,35 +146,32 @@ final class WebViewFetcher {
                                             || lower.contains("checking your browser");
                                     String note = blocked ? summarize(text) : "";
                                     String cfRay = blocked ? extractCfRay(html) : null;
-                                    result.set(new Result(text, cookies, blocked, note, cfRay));
+                                    String webViewError = errorRef.get();
+                                    result.set(new Result(text, cookies, blocked, note, cfRay, webViewError));
                                     latch.countDown();
                                 });
-                    }
-
-                    @Override
-                    public WebResourceResponse shouldInterceptRequest(WebView view,
-                                                                    WebResourceRequest request) {
-                        return null;
                     }
                 });
 
                 wv.loadUrl(url);
             } catch (Throwable t) {
-                result.set(new Result("", null, false, String.valueOf(t.getMessage()), null));
+                result.set(new Result("", null, false, String.valueOf(t.getMessage()), null, t.getMessage()));
                 latch.countDown();
             }
         });
 
         boolean finished = latch.await(timeoutMs, TimeUnit.MILLISECONDS);
         WebView wv = holder.get();
-        if (wv != null) {
+        ViewGroup root = parent.get();
+        if (wv != null && root != null) {
             final WebView toDestroy = wv;
+            final ViewGroup toDetach = root;
             activity.runOnUiThread(() -> {
                 try {
+                    toDetach.removeView(toDestroy);
                     toDestroy.stopLoading();
                     toDestroy.destroy();
                 } catch (Throwable ignored) {
-                    // best effort cleanup
                 }
             });
         }

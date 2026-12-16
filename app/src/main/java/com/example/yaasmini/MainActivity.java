@@ -110,6 +110,10 @@ public class MainActivity extends Activity {
                             + "allow the API paths (/config, /list, /manifest/*, /blob/*), "
                             + "or point the app at a mirror/proxy URL.");
                 }
+                if (web.webViewError != null && !web.webViewError.isEmpty()) {
+                    throw new Exception("WebView error: " + web.webViewError
+                            + "\nTry opening the URL in Chrome on the device to diagnose.");
+                }
                 if (web.body == null || web.body.trim().isEmpty()) {
                     throw new Exception("WebView returned an empty document");
                 }
