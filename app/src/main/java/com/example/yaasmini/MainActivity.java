@@ -92,7 +92,37 @@ public class MainActivity extends Activity {
 
             String configUrlStr = configUrl.getText().toString().trim();
             ui("Fetching config: " + configUrlStr);
-            String configText = client.fetchConfigText(configUrlStr);
+            String configText;
+            try {
+                configText = client.fetchConfigText(configUrlStr);
+            } catch (java.io.IOException first) {
+                // Cloudflare (or another bot-protection layer) rejected the plain
+                // HTTP request. Retry with the on-device WebView (a real Chrome
+                // engine) and reuse its clearance cookie for the API calls.
+                ui("Plain HTTP blocked (" + first.getMessage().split("\n")[0] + ")");
+                ui("Retrying through the on-device WebView (real Chrome engine)...");
+                WebViewFetcher.Result web = WebViewFetcher.fetch(this, configUrlStr, 45_000);
+                if (web.blocked) {
+                    throw new Exception("Blocked even with a real browser engine: " + web.note
+                            + "\nThis is a Cloudflare zone/IP rule, not an app bug. "
+                            + "Look up the CF-Ray ID in Cloudflare -> Security Events and "
+                            + "allow the API paths (/config, /list, /manifest/*, /blob/*), "
+                            + "or point the app at a mirror/proxy URL.");
+                }
+                if (web.body == null || web.body.trim().isEmpty()) {
+                    throw new Exception("WebView returned an empty document");
+                }
+                configText = web.body.trim();
+                if (web.cookies != null && !web.cookies.isEmpty()) {
+                    ui("WebView obtained cookies; reusing them for the API calls");
+                    client.setCookieHeader(web.cookies);
+                }
+                if (!configText.startsWith("{")) {
+                    throw new Exception("WebView did not return JSON. First bytes: "
+                            + configText.substring(0, Math.min(120, configText.length())));
+                }
+                ui("Config fetched via WebView (" + configText.length() + " bytes)");
+            }
             YaaSModels.DownloaderConfig config =
                     YaaSModels.parseConfig(configText, configUrlStr);
             ui("Config OK: id=" + config.id

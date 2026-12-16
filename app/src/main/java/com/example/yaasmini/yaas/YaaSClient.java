@@ -339,6 +339,18 @@ public final class YaaSClient {
     private volatile int lastBlockStatus;
     private volatile String lastBlockSnippet;
 
+    /** Optional cookie header (e.g. cf_clearance obtained via the WebView). */
+    private volatile String cookieHeader;
+
+    /**
+     * Applies a cookie header to every subsequent request. Cloudflare hands out
+     * {@code cf_clearance} to real browsers; reusing it lets the plain HTTP
+     * client pass the same bot-protection rule.
+     */
+    public void setCookieHeader(String cookie) {
+        this.cookieHeader = (cookie == null || cookie.trim().isEmpty()) ? null : cookie.trim();
+    }
+
     /** Human-readable diagnostics of the most recent 403 (for the UI). */
     public String blockDiagnostics() {
         if (lastBlockStatus == 0) return "";
@@ -365,6 +377,10 @@ public final class YaaSClient {
             applyBrowserHeaders(conn);
         } else {
             conn.setRequestProperty("User-Agent", USER_AGENT);
+        }
+        String cookie = cookieHeader;
+        if (cookie != null) {
+            conn.setRequestProperty("Cookie", cookie);
         }
         conn.setInstanceFollowRedirects(false);
         int status = conn.getResponseCode();
