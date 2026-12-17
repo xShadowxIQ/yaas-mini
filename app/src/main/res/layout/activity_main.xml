@@ -27,6 +27,13 @@
             android:layout_height="wrap_content"
             android:text="@string/fetch_button" />
 
+        <Button
+            android:id="@+id/open_browser"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/open_browser_button" />
+
         <TextView
             android:id="@+id/status"
             android:layout_width="match_parent"

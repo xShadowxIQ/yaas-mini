@@ -67,6 +67,21 @@ public class MainActivity extends Activity {
             go.setEnabled(false);
             executor.execute(this::runPipeline);
         });
+
+        Button openBrowser = findViewById(R.id.open_browser);
+        openBrowser.setOnClickListener(v -> {
+            String url = configUrl.getText().toString().trim();
+            if (url.isEmpty()) url = DEFAULT_CONFIG_URL;
+            try {
+                android.content.Intent intent =
+                        new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(url));
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                ui("Could not open browser: " + e.getMessage());
+            }
+        });
     }
 
     @Override

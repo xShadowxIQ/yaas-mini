@@ -7,6 +7,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -95,8 +96,19 @@ final class WebViewFetcher {
                     @Override
                     public void onReceivedError(WebView view, WebResourceRequest request,
                             WebResourceError error) {
-                        errorRef.set("WebView error " + error.getErrorCode()
-                                + ": " + error.getDescription());
+                        if (request.isForMainFrame()) {
+                            errorRef.set("WebView error " + error.getErrorCode()
+                                    + ": " + error.getDescription());
+                        }
+                    }
+
+                    @Override
+                    public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                            WebResourceResponse errorResponse) {
+                        if (request.isForMainFrame()) {
+                            errorRef.set("HTTP " + errorResponse.getStatusCode()
+                                    + " " + errorResponse.getReasonPhrase());
+                        }
                     }
 
                     @Override
@@ -107,26 +119,59 @@ final class WebViewFetcher {
                     private void poll(WebView view) {
                         int n = pollCount.incrementAndGet();
                         view.evaluateJavascript(
+                                // NOTE: evaluateJavascript JSON-encodes the return value.
+                                // Returning a plain object here yields a JSON object literal
+                                // that JSONTokener parses into a JSONObject. Returning
+                                // JSON.stringify(...) would arrive as a *quoted string*.
                                 "(function(){\n"
                                         + "  try {\n"
                                         + "    var body = document.body;\n"
-                                        + "    var text = body ? body.textContent : '';\n"
-                                        + "    var html = document.documentElement.outerHTML;\n"
-                                        + "    return JSON.stringify({text: text, html: html});\n"
-                                        + "  } catch(e) { return '{}'; }\n"
+                                        + "    var text = '';\n"
+                                        + "    if (body) {\n"
+                                        + "      text = body.textContent || body.innerText || '';\n"
+                                        + "    }\n"
+                                        + "    var html = document.documentElement\n"
+                                        + "        ? document.documentElement.outerHTML : '';\n"
+                                        + "    return {text: text, html: html};\n"
+                                        + "  } catch(e) { return {text: '', html: '', error: String(e)}; }\n"
                                         + "})()",
                                 value -> {
                                     String text = "";
                                     String html = "";
+                                    Object parsed = null;
                                     try {
-                                        Object parsed = new JSONTokener(value).nextValue();
-                                        if (parsed instanceof org.json.JSONObject) {
-                                            org.json.JSONObject obj = (org.json.JSONObject) parsed;
-                                            text = obj.optString("text", "");
-                                            html = obj.optString("html", "");
-                                        }
+                                        parsed = new JSONTokener(value).nextValue();
                                     } catch (Throwable ignored) {
-                                        text = value == null ? "" : value;
+                                        parsed = null;
+                                    }
+                                    // Case 1: already a JSONObject
+                                    if (parsed instanceof org.json.JSONObject) {
+                                        org.json.JSONObject obj = (org.json.JSONObject) parsed;
+                                        text = obj.optString("text", "");
+                                        html = obj.optString("html", "");
+                                        String jsErr = obj.optString("error", "");
+                                        if (!jsErr.isEmpty() && errorRef.get() == null) {
+                                            errorRef.set("JS error: " + jsErr);
+                                        }
+                                    } else if (parsed instanceof String) {
+                                        // Case 2: the value was a JSON-encoded string.
+                                        // Try to parse it as JSON again; if that fails it
+                                        // is the page text itself.
+                                        String raw = (String) parsed;
+                                        try {
+                                            Object inner = new JSONTokener(raw).nextValue();
+                                            if (inner instanceof org.json.JSONObject) {
+                                                org.json.JSONObject obj = (org.json.JSONObject) inner;
+                                                text = obj.optString("text", "");
+                                                html = obj.optString("html", "");
+                                            } else {
+                                                text = raw;
+                                            }
+                                        } catch (Throwable ignored) {
+                                            text = raw;
+                                        }
+                                    } else if (value != null) {
+                                        text = value;
                                     }
 
                                     if (text.trim().isEmpty() && n < 15) {
